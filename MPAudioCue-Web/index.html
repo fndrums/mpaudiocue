@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>MPAudioCue (browser)</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="renderer/styles.css">
+</head>
+<body>
+  <header id="topbar">
+    <div class="brand">MP<span>AudioCue</span></div>
+    <div class="show-name" id="showName" title="Show name (click to rename)">Untitled Show</div>
+    <div class="spacer"></div>
+    <div class="group">
+      <button id="btnOpen" title="Open show (Ctrl/Cmd+O)">Open</button>
+      <button id="btnSave" title="Save show (Ctrl/Cmd+S)">Save</button>
+    </div>
+    <div class="group">
+      <label class="field" title="Seconds for the arrow keys / jump buttons">Jump
+        <input id="jumpStep" type="number" min="0.1" max="60" step="0.1" value="1"> s</label>
+      <label class="field" title="Fade-out time">Fade
+        <input id="fadeSec" type="number" min="0" max="60" step="0.5" value="3"> s</label>
+      <label class="field" title="Crossfade time">Xfade
+        <input id="xfadeSec" type="number" min="0" max="60" step="0.5" value="3"> s</label>
+      <label class="field check" title="After a cue ends, select (arm) the next cue">
+        <input id="autoAdvance" type="checkbox" checked> Auto-arm</label>
+    </div>
+    <div class="group">
+      <button id="btnXfade" class="xfade" title="Crossfade from the playing deck to the other deck's selected cue (X)">Crossfade ⇄</button>
+      <button id="btnStopAll" class="panic" title="Stop everything immediately (Shift+Esc)">STOP ALL</button>
+    </div>
+    <div class="group master" title="Master level for both decks">
+      <span class="master-lbl">MASTER</span>
+      <input id="masterFader" type="range" min="0" max="1" step="0.005">
+      <input id="masterDb" class="db-input" spellcheck="false" title="Type a dB value, e.g. -6">
+      <button id="btnMute" class="mute" title="Mute everything (M)">Mute</button>
+      <div class="vu master-vu" id="masterVu">
+        <div class="vu-ch"><div class="vu-fill"></div><div class="vu-peak"></div></div>
+        <div class="vu-ch"><div class="vu-fill"></div><div class="vu-peak"></div></div>
+      </div>
+    </div>
+    <div class="remote-dot" id="remoteDot" title="Remote control">●</div>
+  </header>
+
+  <main id="decks"></main>
+
+  <footer id="statusbar">
+    <span id="statusText">Ready</span>
+    <span class="spacer"></span>
+    <span class="hint">Space play/pause · Enter GO · Esc/S stop · ←/→ jump · ↑/↓ select · I/O set IN/OUT · L loop · F fade · X crossfade · M mute · Tab switch deck · F1 help</span>
+  </footer>
+
+  <div id="toasts"></div>
+
+  <template id="deckTemplate">
+    <section class="deck">
+      <div class="deck-head">
+        <div class="deck-letter"></div>
+        <div class="deck-status">STOPPED</div>
+        <div class="spacer"></div>
+        <label class="field small">Output
+          <select class="out-device"></select></label>
+        <label class="field small">Ch
+          <select class="out-channels"></select></label>
+        <button class="b-mirror" title="Also send this deck to other outputs">Mirror: off</button>
+      </div>
+
+      <div class="now">
+        <div class="now-cue">—</div>
+        <div class="now-title">Nothing loaded</div>
+        <div class="now-times">
+          <div><span class="lbl">ELAPSED</span><span class="t-elapsed">0:00.0</span></div>
+          <div class="big"><span class="lbl">REMAINING</span><span class="t-remaining">0:00.0</span></div>
+        </div>
+      </div>
+
+      <div class="transport">
+        <button class="b-play big-btn" title="Play / Pause (Space)">▶</button>
+        <button class="b-stop big-btn" title="Stop (Esc or S)">■</button>
+        <button class="b-fade" title="Fade out (F)">Fade</button>
+        <span class="sep"></span>
+        <button class="b-home" title="Go to IN (Home)">⇤ IN</button>
+        <button class="b-back5" title="Back 5× jump (Shift+←)">«</button>
+        <button class="b-back" title="Back (←)">‹</button>
+        <button class="b-fwd" title="Forward (→)">›</button>
+        <button class="b-fwd5" title="Forward 5× jump (Shift+→)">»</button>
+        <span class="sep"></span>
+        <button class="b-loop toggle" title="Loop selected cue between IN and OUT (L)">Loop</button>
+        <button class="b-follow toggle" title="When a cue ends, play the next one automatically">Auto-follow</button>
+        <div class="spacer"></div>
+        <div class="vol">
+          <input class="vol-fader" type="range" min="0" max="1" step="0.005" title="Deck volume (double-click = 0 dB)">
+          <span class="vol-db">0.0 dB</span>
+          <div class="vu small-vu" title="Deck level L/R">
+            <div class="vu-ch"><div class="vu-fill"></div><div class="vu-peak"></div></div>
+            <div class="vu-ch"><div class="vu-fill"></div><div class="vu-peak"></div></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="wave-wrap">
+        <div class="wave-head">
+          <span class="wave-title">—</span>
+          <button class="b-setin" title="Set IN at playhead (I)">Set IN</button>
+          <input class="in-time time-input" title="IN time — type to edit (e.g. 0:12.5)" spellcheck="false">
+          <button class="b-clrin" title="Clear IN (Shift+I)">✕</button>
+          <span class="sep"></span>
+          <button class="b-setout" title="Set OUT at playhead (O)">Set OUT</button>
+          <input class="out-time time-input" title="OUT time — type to edit" spellcheck="false">
+          <button class="b-clrout" title="Clear OUT (Shift+O)">✕</button>
+          <span class="sep"></span>
+          <button class="b-zoomout" title="Zoom out">−</button>
+          <button class="b-zoomfit" title="Show whole song (double-click waveform)">Fit</button>
+          <button class="b-zoomin" title="Zoom in (or scroll / pinch on the waveform)">+</button>
+        </div>
+        <div class="wave"></div>
+        <div class="cue-settings">
+          <span class="sel-label">No cue selected</span>
+          <span class="spacer"></span>
+          <label class="field small" title="Fade in when the cue starts (seconds)">Fade In
+            <input class="set-fadein" type="number" min="0" max="60" step="0.1"> s</label>
+          <label class="field small" title="Fade out ending at OUT (seconds)">Fade Out
+            <input class="set-fadeout" type="number" min="0" max="60" step="0.1"> s</label>
+          <label class="field small" title="Cue level">Gain
+            <input class="set-gain" type="number" min="-60" max="12" step="0.5"> dB</label>
+          <label class="field small" title="Playlist color group">Group
+            <select class="set-color"></select></label>
+        </div>
+      </div>
+
+      <div class="list-head">
+        <span class="c-num">#</span><span class="c-title">Title</span><span class="c-range">IN → OUT</span><span class="c-gain">Gain</span><span class="c-fin">F.In</span><span class="c-fout">F.Out</span><span class="c-dur">Length</span><span class="c-flags"></span>
+      </div>
+      <div class="cue-list" tabindex="-1"></div>
+      <div class="list-foot">
+        <button class="b-add">+ Add Audio…</button>
+        <button class="b-remove" title="Remove selected cues (Delete)">Remove</button>
+        <button class="b-up" title="Move selected cues up">▲</button>
+        <button class="b-down" title="Move selected cues down">▼</button>
+        <button class="b-selall" title="Select every cue in this deck">Select All</button>
+        <button class="b-groups" title="Name and lock color groups">Groups…</button>
+        <span class="spacer"></span>
+        <span class="list-hint">Drop files here · drag rows to reorder · Ctrl/⌘/Shift-click to multi-select · drag up/down on Gain or Fade values · right-click for more</span>
+      </div>
+      <div class="drop-overlay">Drop audio to add to Deck <b class="dl"></b></div>
+    </section>
+  </template>
+
+  <dialog id="helpDialog">
+    <h2>Keyboard shortcuts</h2>
+    <p>Shortcuts act on the <b>focused deck</b> (highlighted border). Click a deck or press <kbd>Tab</kbd> to switch.</p>
+    <table>
+      <tr><td><kbd>Space</kbd></td><td>Play / pause selected cue</td></tr>
+      <tr><td><kbd>Enter</kbd></td><td>GO — play selected cue from its IN point</td></tr>
+      <tr><td><kbd>Esc</kbd> or <kbd>S</kbd></td><td>Stop focused deck</td></tr>
+      <tr><td><kbd>Shift</kbd>+<kbd>Esc</kbd></td><td>Stop ALL decks</td></tr>
+      <tr><td><kbd>←</kbd> / <kbd>→</kbd></td><td>Jump back / forward (Jump seconds); with <kbd>Shift</kbd> ×5; with <kbd>Alt</kbd> 0.1 s</td></tr>
+      <tr><td><kbd>Home</kbd></td><td>Go to IN</td></tr>
+      <tr><td><kbd>↑</kbd> / <kbd>↓</kbd></td><td>Select previous / next cue</td></tr>
+      <tr><td><kbd>I</kbd> / <kbd>O</kbd></td><td>Set IN / OUT at the playhead (<kbd>Shift</kbd> clears)</td></tr>
+      <tr><td><kbd>L</kbd></td><td>Toggle loop</td></tr>
+      <tr><td><kbd>F</kbd></td><td>Fade out focused deck</td></tr>
+      <tr><td><kbd>X</kbd></td><td>Crossfade focused deck → other deck's selected cue</td></tr>
+      <tr><td><kbd>M</kbd></td><td>Mute / unmute master</td></tr>
+      <tr><td><kbd>Delete</kbd></td><td>Remove selected cues (asks first if one is playing)</td></tr>
+      <tr><td><kbd>Ctrl/Cmd</kbd>+<kbd>1</kbd>/<kbd>2</kbd></td><td>Add audio to deck A / B</td></tr>
+    </table>
+    <p>Waveform: click or drag to set the start point (yellow playhead) · drag the green IN / red OUT flags · drag the yellow squares at the top to set fade in / fade out · scroll or pinch to zoom · Shift+scroll to pan · drag the box in the bottom strip to move around · double-click to fit.</p>
+    <p>Cue list: Ctrl/⌘-click or Shift-click selects several cues; Fade In, Fade Out, Gain and Group then change all of them. Drag up/down on a Gain or Fade value to slide it. Right-click a cue for colors, groups and more.</p>
+    <form method="dialog"><button>Close</button></form>
+  </dialog>
+
+  <dialog id="remoteDialog">
+    <h2>Remote control (Stream Deck)</h2>
+    <p>MPAudioCue listens for web requests on this computer only. In Stream Deck, use the <b>Website</b> action with
+      <b>“GET request in background”</b> ticked, or a plugin such as API Ninja / Bitfocus Companion's generic HTTP module.</p>
+    <div class="remote-config">
+      <label class="field check"><input id="remoteEnabled" type="checkbox"> Enabled</label>
+      <label class="field">Port <input id="remotePort" type="number" min="1024" max="65535"></label>
+      <button id="remoteApply">Apply</button>
+      <span id="remoteState"></span>
+    </div>
+    <table class="routes" id="remoteRoutes"></table>
+    <p class="muted">Cue numbers never change when you reorder, so a button for <code>/deck/A/cue/3/play</code> always plays cue A3.</p>
+    <form method="dialog"><button>Close</button></form>
+  </dialog>
+
+  <dialog id="mirrorDialog">
+    <h2>Mirror Deck <span class="md-letter"></span></h2>
+    <p>Send a copy of this deck to these outputs as well as its main output. Mirrors can lag the main output by a few milliseconds, so use them for separate places (e.g. headphones, a second room, a recorder), not two speakers in the same room.</p>
+    <div class="mirror-list"></div>
+    <form method="dialog"><button value="cancel">Cancel</button> <button value="ok" class="primary">Apply</button></form>
+  </dialog>
+
+  <dialog id="groupsDialog">
+    <h2>Color groups</h2>
+    <p>Name each group (names are shared by both decks). A locked group cannot gain, lose or reorder cues.</p>
+    <table class="groups-table"></table>
+    <form method="dialog"><button value="cancel">Cancel</button> <button value="ok" class="primary">OK</button></form>
+  </dialog>
+
+  <div id="ctxMenu" class="ctx-menu" hidden></div>
+
+  <script type="module" src="web/webapi.js"></script>
+  <script type="module" src="renderer/app.js"></script>
+</body>
+</html>
