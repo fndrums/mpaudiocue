@@ -154,7 +154,17 @@ export class DeckController {
     if (!deck.cues.length) {
       const e = document.createElement('div');
       e.className = 'empty';
-      e.textContent = 'No cues yet. Drag audio files here, or click “+ Add Audio…”.';
+      const icon = document.createElement('div'); icon.className = 'empty-icon'; icon.textContent = '⇣';
+      const t = document.createElement('div'); t.className = 'empty-title'; t.textContent = `Deck ${this.letter} is empty`;
+      const p = document.createElement('div'); p.textContent = 'Drag audio files or a folder here, or:';
+      const btns = document.createElement('div'); btns.className = 'empty-btns';
+      const add = document.createElement('button'); add.className = 'primary'; add.textContent = '+ Add audio files…'; add.onclick = () => this.addFromDialog();
+      btns.appendChild(add);
+      if (api.isWeb) {
+        const libBtn = document.createElement('button'); libBtn.textContent = '📚 From the Song Library'; libBtn.onclick = () => window.mpacLibrary?.open('all');
+        btns.appendChild(libBtn);
+      }
+      e.append(icon, t, p, btns);
       list.appendChild(e);
     }
     const grouped = M.deckUsesGroups(deck);
@@ -488,6 +498,7 @@ export class DeckController {
     if (!cue) {
       for (const el of [this.el.inTime, this.el.outTime, this.el.fadeIn, this.el.fadeOut, this.el.gain]) el.value = '';
       this.el.color.value = '';
+      this.el.color.options[0].textContent = '—';
       this.waveform.setCue(null, null, null, 'No cue selected');
       return;
     }
@@ -504,6 +515,7 @@ export class DeckController {
     show(this.el.fadeOut, same((c) => c.fadeOut), (v) => +v.toFixed(2));
     show(this.el.gain, same((c) => c.gainDb), (v) => +v.toFixed(2));
     const color = same((c) => c.color);
+    this.el.color.options[0].textContent = '(mixed)';
     this.el.color.value = color ?? '';
     const info = cue.missing ? null : this.shell.library.getInfo(cue.path);
     const msg = cue.missing ? 'Audio file missing — click Relink in the list' : cue.loadError ? `Cannot load: ${cue.loadError}` : 'Loading waveform…';

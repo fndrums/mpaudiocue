@@ -3,6 +3,7 @@ import * as M from '../shared/model.js';
 import { AudioLibrary, AnalysisQueue } from './audioLibrary.js';
 import { DeckController } from './deck.js';
 import { $, toast, status, Vu } from './ui.js';
+import { StreamDeckLink } from './streamDeckLink.js';
 
 const api = window.mpac;
 
@@ -411,6 +412,13 @@ async function handleRemote(cmd) {
       const cue = M.findCueByNumber(d.model, cmd.cue);
       if (!cue) return { ok: false, error: `No cue ${cmd.deck}${cmd.cue}` };
       if (cmd.action === 'stop') { if (d.engine.cue?.id === cue.id) d.stop(); return { ok: true }; }
+      if (cmd.action === 'toggle') {
+        // Press once: play from IN. Press again while it plays: pause. Again: resume.
+        if (d.engine.cue?.id === cue.id && d.engine.state === 'playing') { d.pause(); return { ok: true, state: 'paused' }; }
+        if (d.engine.cue?.id === cue.id && d.engine.state === 'paused') { d.select(cue.id, { scroll: false }); return { ok: await d.play(), state: 'playing' }; }
+        d.select(cue.id);
+        return { ok: await d.play({ fromIn: true }), state: 'playing' };
+      }
       d.select(cue.id);
       if (cmd.action === 'play') return { ok: await d.play({ fromIn: true }) };
       return { ok: true };
@@ -443,6 +451,78 @@ async function handleRemote(cmd) {
       return { ok: true };
     default: return { ok: false, error: 'Unknown command' };
   }
+}
+
+// ============================================================ Stream Deck plugin link
+const r1 = (v) => Math.round(v * 10) / 10;
+function linkStatus() {
+  return {
+    show: app.show.name,
+    muted: app.muted,
+    master: Math.round((settings().masterVolume ?? 0.8) * 100),
+    xfade: settings().crossfadeSec,
+    decks: Object.values(decks).map((d) => {
+      const e = d.engine;
+      const c = e.cue && (e.state === 'playing' || e.state === 'paused') ? e.cue : null;
+      const pos = c ? e.position() : 0;
+      const out = c ? M.effectiveOut(c) : 0;
+      const sel = d.selected;
+      return {
+        deck: d.letter,
+        state: e.fading ? 'fading' : e.state,
+        cue: c ? c.number : null,
+        title: c ? c.title : null,
+        elapsed: c ? r1(pos - c.inPoint) : 0,
+        remaining: c && Number.isFinite(out) ? r1(Math.max(0, out - pos)) : null,
+        loop: !!c?.loop,
+        selected: sel ? sel.number : null,
+        selectedTitle: sel ? sel.title : null,
+        volume: Math.round(d.model.volume * 100),
+        autoFollow: !!d.model.autoFollow,
+      };
+    }),
+  };
+}
+function linkCues() {
+  const out = {};
+  for (const d of Object.values(decks)) {
+    out[d.letter] = d.model.cues.slice(0, 500).map((c) => ({ n: c.number, t: c.title, m: c.missing ? 1 : 0 }));
+  }
+  return out;
+}
+
+let sdLink = null;
+const SD_KEY = 'mpac-streamdeck';
+function streamDeckWanted() {
+  try {
+    const v = localStorage.getItem(SD_KEY);
+    return v == null ? !api.isWeb : v === '1'; // desktop: on by default; browser: you switch it on (Chrome asks once)
+  } catch { return !api.isWeb; }
+}
+function setStreamDeck(on) {
+  try { localStorage.setItem(SD_KEY, on ? '1' : '0'); } catch { /* ignore */ }
+  if (on) sdLink.enable(); else sdLink.disable();
+}
+function paintStreamDeckChip(state) {
+  const chip = $('#sdChip');
+  if (!chip) return;
+  const text = { off: 'Stream Deck: off', connecting: 'Stream Deck…', waiting: 'Stream Deck: no plugin', connected: 'Stream Deck ✓' }[state] || state;
+  chip.textContent = `🎛 ${text}`;
+  chip.className = `sd-chip ${state}`;
+  chip.title = {
+    off: 'Stream Deck control is off — click to set up',
+    connecting: 'Connecting to the MPAudioCue Stream Deck plugin…',
+    waiting: 'Waiting for the MPAudioCue Stream Deck plugin (is the Stream Deck app running with the plugin installed?) — click for help',
+    connected: 'Stream Deck plugin connected — your keys control this app',
+  }[state];
+  const st = $('#sdState');
+  if (st) st.textContent = text;
+}
+function showStreamDeckDialog() {
+  const dlg = $('#sdDialog');
+  $('#sdEnabled').checked = sdLink.enabled;
+  paintStreamDeckChip(sdLink.state);
+  dlg.showModal();
 }
 
 async function refreshRemoteDot() {
@@ -539,6 +619,12 @@ function bindTopBar() {
   });
   name.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); name.blur(); } });
 
+  // ⚙ Settings drop-down closes when you click elsewhere
+  document.addEventListener('pointerdown', (e) => {
+    const pop = $('#settingsPop');
+    if (pop?.open && !pop.contains(e.target)) pop.open = false;
+  });
+
   $('#remoteApply').onclick = async () => {
     await api.configureRemote({ enabled: $('#remoteEnabled').checked, port: Number($('#remotePort').value) });
     showRemoteDialog();
@@ -573,6 +659,7 @@ async function boot() {
       case 'groups': return showGroupsDialog();
       case 'help': return $('#helpDialog').showModal();
       case 'remoteInfo': return showRemoteDialog();
+      case 'streamdeck': return showStreamDeckDialog();
       case 'saveAndQuit': if (await saveShow(false)) api.quitNow(); return undefined;
       default: return undefined;
     }
@@ -583,6 +670,15 @@ async function boot() {
     try { result = await handleRemote(cmd); } catch (err) { result = { ok: false, error: err.message }; }
     api.replyRemote(id, result);
   });
+
+  sdLink = new StreamDeckLink({
+    kind: api.isWeb ? 'web' : 'desktop', version: '0.6',
+    status: linkStatus, cues: linkCues, handle: handleRemote,
+    onState: paintStreamDeckChip,
+  });
+  $('#sdChip').onclick = showStreamDeckDialog;
+  $('#sdEnabled').addEventListener('change', () => setStreamDeck($('#sdEnabled').checked));
+  if (streamDeckWanted()) sdLink.enable(); else paintStreamDeckChip('off');
 
   await refreshOutputs();
   for (const d of Object.values(decks)) d.populateOutputs();
@@ -636,5 +732,5 @@ boot().catch((err) => {
   document.body.textContent = `MPAudioCue failed to start: ${err.message}`;
 });
 
-// Exposed for automated tests only.
-window.__mpac = { app, decks, library, M, crossfade, stopAll, handleRemote, loadShowJson, toggleMute };
+// Used by the browser version's library screen (web/libraryPanel.js) and by automated tests.
+window.__mpac = { app, decks, library, M, crossfade, stopAll, handleRemote, loadShowJson, toggleMute, streamDeck: () => sdLink, setStreamDeck, linkStatus };

@@ -1,6 +1,7 @@
 // Browser version of the bridge that the desktop app gets from Electron (window.mpac).
 // Same app code runs on top of it; only file access, menus and system features differ.
 import { importAcShow, isAudioPath, showToJSON } from '../shared/model.js';
+import { parseLibPath } from './connection.js';
 
 const files = new Map(); // key → File  (keys look like "web:12/Song Name.mp3")
 const byName = new Map(); // lowercase file name → key (most recent)
@@ -47,6 +48,7 @@ function resolvePaths(json) {
   let missing = 0;
   for (const d of json.decks || []) {
     for (const c of d.cues || []) {
+      if (String(c.path).startsWith('lib:')) { c.missing = false; continue; } // library songs load on demand
       const key = files.has(c.path) ? c.path : byName.get(baseName(c.path).toLowerCase());
       if (key) { c.path = key; c.missing = false; } else { c.missing = true; missing++; }
     }
@@ -106,11 +108,17 @@ window.mpac = {
   chooseAudioFiles: async () => (await pickFiles({ accept: AUDIO_ACCEPT, multiple: true })).filter((f) => isAudioPath(f.name)).map(register),
   expandAudioPaths: async (paths) => paths.filter((p) => isAudioPath(p)),
   readAudio: async (key) => {
+    if (String(key).startsWith('lib:')) {
+      // Song from the shared library (OneDrive / demo): served from this computer's cache, downloaded once if needed.
+      if (!window.mpacLibrary) throw new Error('The song library is not available.');
+      const { conn, id } = parseLibPath(key);
+      return new Uint8Array(await window.mpacLibrary.getAudio(id, conn));
+    }
     const f = files.get(key);
     if (!f) throw new Error('This audio file needs to be located again (use “Locate audio folder…”).');
     return new Uint8Array(await f.arrayBuffer());
   },
-  filesExist: async (keys) => keys.map((k) => files.has(k)),
+  filesExist: async (keys) => keys.map((k) => files.has(k) || String(k).startsWith('lib:')),
   pathForFile: (file) => (file && file.size > 0 ? register(file) : null),
 
   saveShow: async (json, filePath, saveAs) => {
@@ -215,57 +223,151 @@ window.mpac = {
   },
 };
 
-// ---- On-page menu (the desktop app has a real menu bar instead)
-function buildWebMenu() {
-  const bar = document.getElementById('topbar');
-  if (!bar) return;
-  const btn = document.createElement('button');
-  btn.id = 'webMenu';
-  btn.textContent = '☰ Menu';
-  bar.insertBefore(btn, bar.firstChild);
-  const items = [
-    ['New Show', 'new'], ['Open Show… (.mpshow or v4 .acshow)', 'open'], ['Save Show', 'save'], ['Save Show As…', 'saveAs'], null,
-    ['Add Audio to Deck A…', 'addA'], ['Add Audio to Deck B…', 'addB'], ['Locate audio folder (missing files)…', 'findMissing'], ['Name / Lock Color Groups…', 'groups'], null,
-    ['Keyboard Shortcuts', 'help'],
-  ];
-  btn.addEventListener('click', () => {
-    const menu = document.getElementById('ctxMenu');
-    menu.textContent = '';
-    for (const it of items) {
-      const d = document.createElement('div');
-      if (!it) { d.className = 'sep'; menu.appendChild(d); continue; }
-      d.className = 'item';
-      d.textContent = it[0];
-      d.onclick = () => { menu.hidden = true; menuHandler(it[1]); };
-      menu.appendChild(d);
-    }
-    const r = btn.getBoundingClientRect();
-    menu.style.left = `${r.left}px`;
-    menu.style.top = `${r.bottom + 4}px`;
-    menu.hidden = false;
-    const close = (e) => { if (!menu.contains(e.target) && e.target !== btn) { menu.hidden = true; window.removeEventListener('pointerdown', close, true); } };
-    setTimeout(() => window.addEventListener('pointerdown', close, true));
-  });
+// ---- Menu bar (the desktop app has the operating system's menu bar instead)
+const CONN = { local: '💻 Local', onedrive: '☁️ OneDrive', google: '🟢 Google Drive' };
+const lib = () => window.mpacLibrary;
 
-  const out = document.createElement('button');
-  out.id = 'webOutputs';
-  out.textContent = '🔈 Choose outputs';
-  out.title = 'Let the browser list your audio outputs (HDMI, USB, Dante…) so each deck can use its own';
-  out.addEventListener('click', async () => {
-    try {
-      await window.mpac.requestOutputAccess();
-      out.textContent = '🔈 Outputs ready';
-      out.disabled = true;
-    } catch (err) { alert(err.message); }
-  });
-  bar.insertBefore(out, document.getElementById('remoteDot'));
-  if (typeof AudioContext !== 'undefined' && typeof AudioContext.prototype.setSinkId !== 'function') {
-    out.title = 'This browser can only use the system output. Use Chrome or Edge to send each deck to a different output.';
-    out.textContent = '🔈 System output only';
-    out.disabled = true;
+function menuItems(name) {
+  const current = lib()?.current?.() || 'local';
+  switch (name) {
+    case 'File': return [
+      ['New Show', () => menuHandler('new'), '⌘N'], ['Open Show… (.mpshow or v4 .acshow)', () => menuHandler('open'), '⌘O'],
+      ['Save Show', () => menuHandler('save'), '⌘S'], ['Save Show As…', () => menuHandler('saveAs'), '⇧⌘S'], null,
+      ['Add Audio Files to Deck A…', () => menuHandler('addA'), '⌘1'], ['Add Audio Files to Deck B…', () => menuHandler('addB'), '⌘2'],
+      ['Locate Missing Audio Folder…', () => menuHandler('findMissing')]];
+    case 'Connection': return [
+      { header: 'Where the song library lives' },
+      [`${current === 'local' ? '●' : '○'} 💻 Local — this computer only`, () => lib()?.switchConnection('local')],
+      [`${current === 'onedrive' ? '●' : '○'} ☁️ OneDrive — company Microsoft 365`, () => lib()?.switchConnection('onedrive')],
+      [`${current === 'google' ? '●' : '○'} 🟢 Google Drive — personal, shareable`, () => lib()?.switchConnection('google')], null,
+      ['Connection settings…', () => lib()?.settings(current === 'local' ? 'onedrive' : current)]];
+    case 'Library': return [
+      ['Open Song Library', () => lib()?.open('all')], ['My Songs', () => lib()?.open('mine')], ['Song Groups', () => lib()?.open('groups')],
+      ['People & Teams', () => lib()?.open('people')], null, ['Name / Lock Deck Color Groups…', () => menuHandler('groups')]];
+    case 'View': return [
+      ['Choose Audio Outputs…', () => requestOutputs()], ['Full Screen', () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {}), 'F11'],
+      ['Keyboard Shortcuts', () => menuHandler('help'), 'F1'], null,
+      ['Stream Deck…', () => menuHandler('streamdeck')]];
+    case 'Help': return [
+      ['Getting Started', () => showGettingStarted(true)], ['Keyboard Shortcuts', () => menuHandler('help')], null,
+      ['About MPAudioCue', () => alert('MPAudioCue 0.6 — dual-deck live playback\nBrowser version. Shared song library: Local, OneDrive or Google Drive.')]];
+    default: return [];
   }
 }
-if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', buildWebMenu);
-else buildWebMenu();
+
+function openMenu(btn, name) {
+  const menu = document.getElementById('ctxMenu');
+  menu.textContent = '';
+  for (const it of menuItems(name)) {
+    const d = document.createElement('div');
+    if (!it) { d.className = 'sep'; menu.appendChild(d); continue; }
+    if (it.header) { d.className = 'label'; d.textContent = it.header; menu.appendChild(d); continue; }
+    d.className = 'item';
+    const label = document.createElement('span'); label.textContent = it[0];
+    d.appendChild(label);
+    if (it[2]) { const k = document.createElement('span'); k.className = 'kbd-hint'; k.textContent = it[2]; d.appendChild(k); }
+    d.onclick = () => { menu.hidden = true; document.querySelectorAll('.menubar button.open').forEach((b) => b.classList.remove('open')); it[1](); };
+    menu.appendChild(d);
+  }
+  const r = btn.getBoundingClientRect();
+  menu.style.left = `${r.left}px`;
+  menu.style.top = `${r.bottom + 2}px`;
+  menu.hidden = false;
+  document.querySelectorAll('.menubar button.open').forEach((b) => b.classList.remove('open'));
+  btn.classList.add('open');
+  const close = (e) => {
+    if (menu.contains(e.target) || e.target.closest?.('.menubar')) return;
+    menu.hidden = true; btn.classList.remove('open');
+    window.removeEventListener('pointerdown', close, true);
+  };
+  setTimeout(() => window.addEventListener('pointerdown', close, true));
+}
+
+async function requestOutputs() {
+  if (typeof AudioContext.prototype.setSinkId !== 'function') {
+    alert('This browser can only play through the system output. Use Chrome or Edge to choose a different output for each deck.');
+    return;
+  }
+  try {
+    await window.mpac.requestOutputAccess();
+    const n = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audiooutput').length;
+    flash(`${n} audio output${n === 1 ? '' : 's'} found — pick one in each deck's Output menu.`);
+  } catch (err) {
+    alert(`${err.message}\n\nCheck: the site's microphone permission (icon left of the address bar) and, on a Mac, System Settings → Privacy & Security → Microphone → your browser.`);
+  }
+}
+
+function flash(msg) {
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.textContent = msg;
+  document.getElementById('toasts')?.appendChild(el);
+  setTimeout(() => el.remove(), 5000);
+}
+
+function buildMenuBar() {
+  const bar = document.getElementById('topbar');
+  if (!bar) return;
+  const mb = document.createElement('nav');
+  mb.className = 'menubar';
+  for (const name of ['File', 'Connection', 'Library', 'View', 'Help']) {
+    const b = document.createElement('button');
+    b.textContent = name;
+    b.id = `menu${name}`;
+    b.addEventListener('click', () => openMenu(b, name));
+    b.addEventListener('pointerenter', () => { if (document.querySelector('.menubar button.open') && !b.classList.contains('open')) openMenu(b, name); });
+    mb.appendChild(b);
+  }
+  bar.insertBefore(mb, bar.querySelector('.brand')?.nextSibling || bar.firstChild);
+  // Connection status chip (click = Connection menu)
+  const chip = document.createElement('button');
+  chip.id = 'connChip';
+  chip.className = 'conn-chip';
+  chip.title = 'Song library connection — click to change';
+  chip.addEventListener('click', () => openMenu(chip, 'Connection'));
+  bar.insertBefore(chip, document.getElementById('remoteDot'));
+  const paint = () => {
+    const c = lib()?.current?.() || 'local';
+    const who = lib()?.account?.();
+    chip.textContent = `${CONN[c]}${who && c !== 'local' ? ` · ${who.name}` : ''}`;
+    chip.className = `conn-chip ${c}`;
+  };
+  window.addEventListener('mpac-connection', paint);
+  setInterval(paint, 2000);
+  paint();
+  if (typeof AudioContext !== 'undefined' && typeof AudioContext.prototype.setSinkId !== 'function') document.body.classList.add('no-sink');
+}
+
+// ---- Getting started (first visit, and Help → Getting Started)
+function showGettingStarted(force) {
+  try { if (!force && localStorage.getItem('mpac-welcome-done')) return; } catch { /* ignore */ }
+  const d = document.createElement('dialog');
+  d.id = 'welcome';
+  d.innerHTML = `
+    <h2>Welcome to MPAudioCue</h2>
+    <ol class="steps">
+      <li><b>Pick where your songs live</b> — <i>Connection</i> menu: <b>Local</b> (this computer), <b>OneDrive</b> (company) or <b>Google Drive</b> (personal, shareable).</li>
+      <li><b>Add songs</b> — drag audio files onto a deck, or open <b>📚 Library</b> and send songs or a whole song group to Deck A / B.</li>
+      <li><b>Choose outputs</b> — <i>View → Choose Audio Outputs…</i>, then pick each deck's Output (headphones, HDMI, USB, Dante…).</li>
+      <li><b>Run the show</b> — click a deck, then <kbd>Space</kbd> play/pause · <kbd>Enter</kbd> play from IN · <kbd>Esc</kbd> stop · <kbd>Shift</kbd>+<kbd>Esc</kbd> stop all. Click the waveform to set the start point; drag the green/red flags for IN/OUT.</li>
+    </ol>
+    <p class="muted">Tip: hover any button to see what it does. Help → Getting Started shows this again.</p>
+    <form method="dialog"><label class="field check"><input type="checkbox" id="welcomeHide" checked> Don't show at startup</label> <button class="primary">Let's go</button></form>`;
+  document.body.appendChild(d);
+  d.addEventListener('close', () => { try { if (d.querySelector('#welcomeHide').checked) localStorage.setItem('mpac-welcome-done', '1'); } catch { /* ignore */ } d.remove(); });
+  d.showModal();
+}
+
+function bootWebUi() {
+  buildMenuBar();
+  setTimeout(() => showGettingStarted(false), 600);
+  window.addEventListener('keydown', (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey || document.querySelector('dialog[open], .lib-modal') || !document.getElementById('lib')?.hidden) return;
+    if (/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
+    if (e.key === 'F1') { e.preventDefault(); menuHandler('help'); }
+  });
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bootWebUi);
+else bootWebUi();
 
 export { showToJSON };

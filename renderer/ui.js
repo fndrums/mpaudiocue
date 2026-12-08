@@ -2,18 +2,32 @@
 export const $ = (sel, root = document) => root.querySelector(sel);
 
 export function toast(msg, kind = 'info', ms = 4500, actions = []) {
+  const box = $('#toasts');
+  // Same message already showing? Refresh it instead of stacking duplicates.
+  for (const t of box.children) {
+    if (t.dataset.msg === msg) { clearTimeout(Number(t.dataset.timer)); t.dataset.timer = setTimeout(() => t.remove(), ms); return; }
+  }
   const el = document.createElement('div');
   el.className = `toast ${kind}`;
-  el.textContent = msg;
+  el.dataset.msg = msg;
+  const text = document.createElement('span');
+  text.textContent = msg;
+  el.appendChild(text);
   for (const a of actions) {
     const b = document.createElement('button');
     b.textContent = a.label;
-    b.style.marginLeft = '10px';
     b.onclick = () => { el.remove(); a.run(); };
     el.appendChild(b);
   }
-  $('#toasts').appendChild(el);
-  setTimeout(() => el.remove(), ms);
+  const x = document.createElement('button');
+  x.className = 'toast-x';
+  x.textContent = '✕';
+  x.title = 'Dismiss';
+  x.onclick = () => el.remove();
+  el.appendChild(x);
+  box.appendChild(el);
+  while (box.children.length > 4) box.firstElementChild.remove();
+  el.dataset.timer = setTimeout(() => el.remove(), ms);
   if (kind === 'error') window.mpac.log(msg);
 }
 

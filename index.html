@@ -15,18 +15,21 @@
       <button id="btnOpen" title="Open show (Ctrl/Cmd+O)">Open</button>
       <button id="btnSave" title="Save show (Ctrl/Cmd+S)">Save</button>
     </div>
+    <details class="settings-pop" id="settingsPop">
+      <summary title="Jump, fade and crossfade times">⚙ Settings</summary>
+      <div class="settings-body">
+        <label class="field" title="Seconds for the arrow keys / jump buttons">Jump (← →)
+          <span><input id="jumpStep" type="number" min="0.1" max="60" step="0.1" value="1"> s</span></label>
+        <label class="field" title="Fade-out time for the Fade button / F key">Fade out
+          <span><input id="fadeSec" type="number" min="0" max="60" step="0.5" value="3"> s</span></label>
+        <label class="field" title="Crossfade time for the Crossfade button / X key">Crossfade
+          <span><input id="xfadeSec" type="number" min="0" max="60" step="0.5" value="3"> s</span></label>
+        <label class="field check" title="After a cue ends, select (arm) the next cue">
+          <input id="autoAdvance" type="checkbox" checked> Arm the next cue when one ends</label>
+      </div>
+    </details>
     <div class="group">
-      <label class="field" title="Seconds for the arrow keys / jump buttons">Jump
-        <input id="jumpStep" type="number" min="0.1" max="60" step="0.1" value="1"> s</label>
-      <label class="field" title="Fade-out time">Fade
-        <input id="fadeSec" type="number" min="0" max="60" step="0.5" value="3"> s</label>
-      <label class="field" title="Crossfade time">Xfade
-        <input id="xfadeSec" type="number" min="0" max="60" step="0.5" value="3"> s</label>
-      <label class="field check" title="After a cue ends, select (arm) the next cue">
-        <input id="autoAdvance" type="checkbox" checked> Auto-arm</label>
-    </div>
-    <div class="group">
-      <button id="btnXfade" class="xfade" title="Crossfade from the playing deck to the other deck's selected cue (X)">Crossfade ⇄</button>
+      <button id="btnXfade" class="xfade" title="Crossfade from the playing deck to the other deck's selected cue (X). Time is in ⚙ Settings.">Crossfade ⇄</button>
       <button id="btnStopAll" class="panic" title="Stop everything immediately (Shift+Esc)">STOP ALL</button>
     </div>
     <div class="group master" title="Master level for both decks">
@@ -39,6 +42,7 @@
         <div class="vu-ch"><div class="vu-fill"></div><div class="vu-peak"></div></div>
       </div>
     </div>
+    <button class="sd-chip off" id="sdChip">🎛 Stream Deck</button>
     <div class="remote-dot" id="remoteDot" title="Remote control">●</div>
   </header>
 
@@ -171,9 +175,9 @@
   </dialog>
 
   <dialog id="remoteDialog">
-    <h2>Remote control (Stream Deck)</h2>
-    <p>MPAudioCue listens for web requests on this computer only. In Stream Deck, use the <b>Website</b> action with
-      <b>“GET request in background”</b> ticked, or a plugin such as API Ninja / Bitfocus Companion's generic HTTP module.</p>
+    <h2>Remote control (HTTP)</h2>
+    <p>For <b>Elgato Stream Deck</b>, use the MPAudioCue plugin instead (View → Stream Deck…): its keys show cue names and time remaining.
+      This web address control is for other tools on this computer, for example Bitfocus Companion's generic HTTP module, or Stream Deck's <b>Website</b> action with <b>“GET request in background”</b> ticked.</p>
     <div class="remote-config">
       <label class="field check"><input id="remoteEnabled" type="checkbox"> Enabled</label>
       <label class="field">Port <input id="remotePort" type="number" min="1024" max="65535"></label>
@@ -199,9 +203,25 @@
     <form method="dialog"><button value="cancel">Cancel</button> <button value="ok" class="primary">OK</button></form>
   </dialog>
 
+  <dialog id="sdDialog">
+    <h2>🎛 Elgato Stream Deck</h2>
+    <p>Status: <b id="sdState">off</b></p>
+    <label class="field check"><input type="checkbox" id="sdEnabled"> Let the Stream Deck control MPAudioCue on this computer</label>
+    <ol class="steps">
+      <li>Install the <b>MPAudioCue Stream Deck plugin</b>: double-click <code>MPAudioCue.streamDeckPlugin</code> (it opens the Stream Deck app). <a href="MPAudioCue.streamDeckPlugin" download class="web-only">Download the plugin</a></li>
+      <li>In the Stream Deck app, find the <b>MPAudioCue</b> category and drag actions onto keys: <i>Play Cue</i> (pick the deck and cue), <i>Deck Control</i> (GO, Play/Pause, Stop, Fade, Next…), <i>Crossfade</i>, <i>Stop All</i>, <i>Master Mute</i>, and <i>Volume</i> for Stream Deck + dials.</li>
+      <li>Tick the box above. <span class="web-only">Chrome/Edge will ask once to let this site “connect to devices on your local network / this computer” — click <b>Allow</b>. (It only talks to the plugin on this computer.)</span></li>
+    </ol>
+    <p class="muted">Keys show the cue name, playing state and time remaining live. The browser version must stay open (it can be in the background). Cue numbers never change when you reorder, so a key for A3 always plays A3.</p>
+    <p class="muted">No plugin? You can still use Stream Deck <b>Hotkey</b> actions with MPAudioCue's keyboard shortcuts (Space, Enter, Esc…), but then the MPAudioCue window must be in front.</p>
+    <form method="dialog"><button>Close</button></form>
+  </dialog>
+
   <div id="ctxMenu" class="ctx-menu" hidden></div>
 
+  <script src="vendor/msal-browser.min.js"></script>
   <script type="module" src="web/webapi.js"></script>
   <script type="module" src="renderer/app.js"></script>
+  <script type="module" src="web/libraryPanel.js"></script>
 </body>
 </html>
