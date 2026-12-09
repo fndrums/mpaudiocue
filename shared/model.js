@@ -205,7 +205,7 @@ export function clampToRange(cue, t) {
 
 // ---- Show (de)serialisation ----------------------------------------------
 
-const CUE_KEYS = ['id', 'number', 'title', 'path', 'relativePath', 'duration', 'inPoint', 'outPoint', 'loop', 'gainDb', 'fadeIn', 'fadeOut', 'color'];
+const CUE_KEYS = ['id', 'number', 'title', 'path', 'relativePath', 'source', 'duration', 'inPoint', 'outPoint', 'loop', 'gainDb', 'fadeIn', 'fadeOut', 'color'];
 
 /** Produces a clean, JSON-safe copy (drops runtime-only fields like `missing`). */
 export function showToJSON(show) {
@@ -231,6 +231,20 @@ export function showToJSON(show) {
       }),
     })),
   };
+}
+
+/**
+ * Where a cue's audio came from, saved with the show so it can be found again without relinking:
+ * name/size/modified identify the file; abs = full path; unc = Windows network path (\\server\share\…);
+ * share = network share it lives on (smb://server/share); folder/rel = the remembered music folder and the path inside it.
+ */
+export function sanitizeSource(src) {
+  if (!src || typeof src !== 'object') return undefined;
+  const out = {};
+  for (const k of ['name', 'abs', 'unc', 'share', 'folder', 'rel']) if (typeof src[k] === 'string' && src[k] && src[k].length < 4096) out[k] = src[k];
+  if (Number.isFinite(src.size) && src.size >= 0) out.size = src.size;
+  if (Number.isFinite(src.modified) && src.modified > 0) out.modified = src.modified;
+  return Object.keys(out).length ? out : undefined;
 }
 
 /** Validates and repairs a parsed show file. Throws on anything that isn't a show. */
@@ -281,6 +295,7 @@ export function showFromJSON(data) {
         title: typeof c.title === 'string' ? c.title : titleFromPath(c.path),
         path: c.path,
         relativePath: typeof c.relativePath === 'string' ? c.relativePath : undefined,
+        source: sanitizeSource(c.source),
         duration: Number.isFinite(c.duration) && c.duration > 0 ? c.duration : null,
         inPoint: Number.isFinite(c.inPoint) ? c.inPoint : 0,
         outPoint: Number.isFinite(c.outPoint) ? c.outPoint : null,

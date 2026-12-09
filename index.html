@@ -203,6 +203,14 @@
     <form method="dialog"><button value="cancel">Cancel</button> <button value="ok" class="primary">OK</button></form>
   </dialog>
 
+  <dialog id="musicDlg">
+    <h2>🎵 Music folders</h2>
+    <p>When a show opens, each song is loaded from the place it was saved from (this computer, an external drive or a network share). If a song has moved, MPAudioCue looks for it in these folders automatically, so you only need to relink when it can't be found anywhere.</p>
+    <p class="muted web-only">In the browser, adding a folder (or dragging a folder onto a deck) lets the page find its songs again every time. Chrome / Edge may ask once per visit; choose <b>Allow on every visit</b>.</p>
+    <ul id="musicList" class="music-list"></ul>
+    <div style="text-align:right;margin-top:10px"><button id="musicAdd">Add folder…</button> <button id="musicClose" class="primary">Done</button></div>
+  </dialog>
+
   <dialog id="sdDialog">
     <h2>🎛 Elgato Stream Deck</h2>
     <p>Status: <b id="sdState">off</b></p>

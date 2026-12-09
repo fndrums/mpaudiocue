@@ -149,7 +149,7 @@ function confirmDiscard() {
   return window.confirm('The current show has unsaved changes. Discard them?');
 }
 
-function loadShowJson(json, filePath, { dirty = false } = {}) {
+function loadShowJson(json, filePath, { dirty = false, info = {} } = {}) {
   const show = M.showFromJSON(json);
   const missing = new Set();
   for (const d of json.decks || []) for (const c of d.cues || []) if (c.missing) missing.add(c.id);
@@ -165,10 +165,86 @@ function loadShowJson(json, filePath, { dirty = false } = {}) {
   for (const d of Object.values(decks)) d.restoreOutput();
   pushAppState();
   if (dirty) markDirty();
-  if (missing.size) {
-    toast(`${missing.size} audio file${missing.size > 1 ? 's are' : ' is'} missing.`, 'error', 12000,
-      [{ label: 'Search a folder…', run: findMissing }]);
+  if (missing.size) reportMissing(info);
+}
+
+/** Tells the user what couldn't be found and offers the quickest fix first. Relinking is the last resort. */
+function reportMissing(info = {}) {
+  const missing = app.show.decks.flatMap((d) => d.cues.filter((c) => c.missing));
+  if (!missing.length) return;
+  const n = missing.length;
+  const actions = [];
+  if (info.needsAccess) {
+    actions.push({ label: 'Allow access', run: allowAccess });
+    toast(`${n} song${n > 1 ? 's' : ''} need your OK: the browser asks again before reading your music folders. Click “Allow access” (choose “Allow on every visit” to skip this next time).`, 'warn', 30000, actions);
+    return;
   }
+  if (info.offline && info.offline.length) {
+    for (const sh of info.offline.slice(0, 2)) actions.push({ label: `Connect to ${sh.replace(/^smb:\/\//, '').replace(/%20/g, ' ')}`, run: () => connectShare(sh) });
+    actions.push({ label: 'Check again', run: recheckMissing });
+    actions.push({ label: 'Search a folder…', run: findMissing });
+    toast(`${n} song${n > 1 ? 's are' : ' is'} on a network location that isn't connected. Connect to it, then click “Check again”.`, 'error', 30000, actions);
+    return;
+  }
+  toast(`${n} song${n > 1 ? 's were' : ' was'} not found at ${n > 1 ? 'their' : 'its'} saved location or nearby. If a drive or network share isn't connected, connect it and click “Check again”; otherwise search the folder that has ${n > 1 ? 'them' : 'it'}.`, 'error', 30000,
+    [{ label: 'Check again', run: recheckMissing }, { label: 'Search a folder…', run: findMissing }]);
+}
+
+/** Looks for missing songs again (after a drive / share was connected or access was allowed). */
+async function recheckMissing() {
+  const missing = app.show.decks.flatMap((d) => d.cues.filter((c) => c.missing).map((c) => ({ c, d })));
+  if (!missing.length) { toast('All songs are found.'); return; }
+  const json = { decks: app.show.decks.map((d) => ({ letter: d.letter, cues: d.cues.filter((c) => c.missing).map((c) => ({ id: c.id, path: c.path, relativePath: c.relativePath, source: c.source })) })) };
+  const r = await api.recheck(json, app.filePath);
+  let fixed = 0;
+  const byId = new Map();
+  for (const d of r.json.decks) for (const c of d.cues) byId.set(c.id, c);
+  for (const { c } of missing) {
+    const n = byId.get(c.id);
+    if (n && !n.missing) { c.path = n.path; c.missing = false; fixed++; }
+  }
+  for (const d of Object.values(decks)) { d.renderList(); d.refreshCueEditor(); }
+  analysis.add(missing.filter(({ c }) => !c.missing).map(({ c }) => c.path));
+  if (fixed === missing.length) toast(`Found all ${fixed} song${fixed > 1 ? 's' : ''}.`, 'info', 5000);
+  else reportMissing(r);
+}
+
+async function allowAccess() {
+  await api.grantAccess?.();
+  // Songs remembered one by one (not in a music folder): ask for each, from this same click.
+  const missing = app.show.decks.flatMap((d) => d.cues.filter((c) => c.missing));
+  for (const c of missing.slice(0, 50)) {
+    if (!(await api.grantFile?.(c.path, c.source))) break;
+  }
+  await recheckMissing();
+}
+
+async function connectShare(share) {
+  if (!api.connectShare) return;
+  await api.connectShare(share);
+  toast('Connecting… When the share is open, click “Check again”.', 'info', 20000, [{ label: 'Check again', run: recheckMissing }]);
+}
+
+async function manageMusicFolders() {
+  const dlg = $('#musicDlg');
+  const list = $('#musicList');
+  const draw = (folders) => {
+    list.textContent = '';
+    if (folders == null) { list.innerHTML = '<li class="muted">This browser can\'t remember folders. Use Chrome or Edge, or the desktop app.</li>'; $('#musicAdd').disabled = true; return; }
+    if (!folders.length) list.innerHTML = '<li class="muted">No music folders yet.</li>';
+    for (const f of folders) {
+      const li = document.createElement('li');
+      const name = typeof f === 'string' ? f : f.name;
+      const t = document.createElement('span'); t.textContent = name; t.title = name;
+      const b = document.createElement('button'); b.textContent = 'Remove';
+      b.onclick = async () => draw(await api.removeMusicFolder(typeof f === 'string' ? f : f.id));
+      li.append(t, b); list.appendChild(li);
+    }
+  };
+  draw(await api.musicFolders());
+  $('#musicAdd').onclick = async () => { const r = await api.addMusicFolder(); if (r) draw(r); };
+  $('#musicClose').onclick = () => dlg.close();
+  dlg.showModal();
 }
 
 async function newShow() {
@@ -184,10 +260,10 @@ async function openShow(givenPath) {
     const res = await api.openShow(givenPath);
     if (!res) return;
     if (res.imported) {
-      loadShowJson(res.json, null, { dirty: true });
+      loadShowJson(res.json, null, { dirty: true, info: res });
       toast(`Imported “${res.sourcePath.split(/[\\/]/).pop()}” from MP Audio Cue Standard into deck A. Save it as an MPAudioCue show to keep it.`, 'info', 10000);
     } else {
-      loadShowJson(res.json, res.filePath);
+      loadShowJson(res.json, res.filePath, { info: res });
     }
     status(`Opened ${res.filePath || res.sourcePath}`);
   } catch (err) {
@@ -656,6 +732,7 @@ async function boot() {
       case 'addA': return decks.A.addFromDialog();
       case 'addB': return decks.B.addFromDialog();
       case 'findMissing': return findMissing();
+      case 'musicFolders': return manageMusicFolders();
       case 'groups': return showGroupsDialog();
       case 'help': return $('#helpDialog').showModal();
       case 'remoteInfo': return showRemoteDialog();

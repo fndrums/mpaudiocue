@@ -2,6 +2,7 @@
 // Same app code runs on top of it; only file access, menus and system features differ.
 import { importAcShow, isAudioPath, showToJSON } from '../shared/model.js';
 import { parseLibPath } from './connection.js';
+import * as FS from './fileStore.js';
 
 const files = new Map(); // key → File  (keys look like "web:12/Song Name.mp3")
 const byName = new Map(); // lowercase file name → key (most recent)
@@ -24,6 +25,123 @@ function register(file) {
 }
 const baseName = (p) => String(p).split(/[\\/]/).pop();
 
+/** Registers a file the page got with a handle, so the browser can find it again next time. */
+async function registerHandle(handle, file) {
+  const id = await FS.rememberFile(handle, file);
+  if (!id) return register(file);
+  const key = `fs:${id}/${file.name}`;
+  files.set(key, file);
+  byName.set(file.name.toLowerCase(), key);
+  return key;
+}
+const sameFile = (f, src) => f && src && f.name.toLowerCase() === String(src.name || '').toLowerCase() && (src.size == null || f.size === src.size);
+const segsOf = (p) => String(p || '').split(/[\\/]+/).filter(Boolean);
+
+/** Collects audio files from a dropped / chosen folder, sorted like Finder / Explorer. */
+async function audioInFolder(dir, out = [], depth = 0) {
+  if (depth > 3) return out;
+  const entries = [];
+  for await (const e of dir.values()) if (!e.name.startsWith('.')) entries.push(e);
+  entries.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+  for (const e of entries) {
+    if (e.kind === 'directory') await audioInFolder(e, out, depth + 1);
+    else if (isAudioPath(e.name)) out.push(await registerHandle(e, await e.getFile()));
+  }
+  return out;
+}
+
+/**
+ * Finds each cue's audio: files already open in this page, files this browser remembers, then the
+ * remembered music folders (by sub-path, then by name + size). Cues whose folder/file needs the user's
+ * OK first are counted in needsAccess (the app shows an "Allow access" button for those).
+ */
+async function resolvePaths(json) {
+  let missing = 0;
+  const pending = [];
+  const folderList = FS.supported ? await FS.folders() : [];
+  const folderOk = new Map();
+  for (const f of folderList) folderOk.set(f.id, (await FS.permission(f.handle)) === 'granted');
+  const searched = new Map(); // folder id → Map(name → hits), built once per open
+  for (const d of json.decks || []) {
+    for (const c of d.cues || []) {
+      if (String(c.path).startsWith('lib:')) { c.missing = false; continue; } // library songs load on demand
+      const src = c.source || { name: baseName(c.path) };
+      if (!src.name) src.name = baseName(c.path);
+      let key = files.has(c.path) ? c.path : null;
+      // Already open in this page under another key
+      if (!key) for (const [k, f] of files) if (sameFile(f, src)) { key = k; break; }
+      if (!key && !src.size) key = byName.get(src.name.toLowerCase()) || null;
+      // A file this browser remembers
+      let needs = false;
+      if (!key && FS.supported) {
+        const m = /^fs:([^/]+)\//.exec(String(c.path));
+        const rec = (m && await FS.fileRecord(m[1])) || await FS.findFileRecord(src);
+        if (rec) {
+          const perm = await FS.permission(rec.handle);
+          if (perm === 'granted') {
+            try {
+              const f = await rec.handle.getFile();
+              key = `fs:${rec.id}/${f.name}`;
+              files.set(key, f);
+            } catch { /* file was moved or deleted */ }
+          } else if (perm === 'prompt') needs = true;
+        }
+      }
+      // Remembered music folders
+      if (!key) {
+        const tails = [];
+        if (src.rel) tails.push(segsOf(src.rel));
+        for (const p of [src.abs, src.unc, c.relativePath]) {
+          const r = segsOf(p);
+          for (let k = Math.min(4, r.length); k >= 1; k--) tails.push(r.slice(r.length - k));
+        }
+        const ordered = [...folderList].sort((a, b) => (b.name === src.folder) - (a.name === src.folder));
+        for (const f of ordered) {
+          if (!folderOk.get(f.id)) { needs = true; continue; }
+          for (const t of tails) {
+            const hit = await FS.fileAt(f.handle, t);
+            if (hit && sameFile(hit.file, src)) { key = await registerHandle(hit.handle, hit.file); break; }
+          }
+          if (key) break;
+        }
+        if (!key) {
+          for (const f of ordered) {
+            if (!folderOk.get(f.id)) continue;
+            if (!searched.has(f.id)) {
+              const names = new Set();
+              for (const dd of json.decks || []) for (const cc of dd.cues || []) names.add(String(cc.source?.name || baseName(cc.path)).toLowerCase());
+              searched.set(f.id, await FS.searchFolder(f.handle, names));
+            }
+            const hit = (searched.get(f.id).get(src.name.toLowerCase()) || []).find((h) => sameFile(h.file, src));
+            if (hit) { key = await registerHandle(hit.handle, hit.file); break; }
+          }
+        }
+      }
+      if (key) { c.path = key; c.missing = false; } else { c.missing = true; missing++; if (needs) pending.push(c.id); }
+    }
+  }
+  return { missing, needsAccess: pending.length };
+}
+
+/** Saves where each song came from with the show (name, size, music folder and path inside it). */
+async function describeSources(json) {
+  for (const d of json.decks || []) {
+    for (const c of d.cues || []) {
+      const f = files.get(c.path);
+      if (!f) continue;
+      const src = { ...(c.source || {}), name: f.name, size: f.size, modified: f.lastModified };
+      const m = /^fs:([^/]+)\//.exec(c.path);
+      if (m && FS.supported) {
+        const rec = await FS.fileRecord(m[1]);
+        const where = rec && await FS.pathInFolders(rec.handle);
+        if (where) { src.folder = where.folder; src.rel = where.rel; }
+      }
+      c.source = src;
+    }
+  }
+  return json;
+}
+
 /** Opens the browser's file chooser. Resolves [] if cancelled. */
 function pickFiles({ accept = '', multiple = false, directory = false } = {}) {
   return new Promise((resolve) => {
@@ -43,26 +161,13 @@ function pickFiles({ accept = '', multiple = false, directory = false } = {}) {
 
 const AUDIO_ACCEPT = '.mp3,.wav,.wave,.aif,.aiff,.aifc,.m4a,.aac,.flac,.ogg,.opus,audio/*';
 
-/** Marks cues whose audio hasn't been given to the page yet; points the rest at the loaded files. */
-function resolvePaths(json) {
-  let missing = 0;
-  for (const d of json.decks || []) {
-    for (const c of d.cues || []) {
-      if (String(c.path).startsWith('lib:')) { c.missing = false; continue; } // library songs load on demand
-      const key = files.has(c.path) ? c.path : byName.get(baseName(c.path).toLowerCase());
-      if (key) { c.path = key; c.missing = false; } else { c.missing = true; missing++; }
-    }
-  }
-  return missing;
-}
-
 async function walkDirectory(handle, wanted, out, depth = 0) {
   if (depth > 6) return;
   for await (const entry of handle.values()) {
     if (entry.name.startsWith('.')) continue;
     if (entry.kind === 'directory') await walkDirectory(entry, wanted, out, depth + 1);
     else if (wanted.has(entry.name.toLowerCase()) && !out.has(entry.name.toLowerCase())) {
-      out.set(entry.name.toLowerCase(), register(await entry.getFile()));
+      out.set(entry.name.toLowerCase(), await registerHandle(entry, await entry.getFile()));
     }
   }
 }
@@ -105,9 +210,37 @@ window.addEventListener('keydown', (e) => {
 window.mpac = {
   platform: 'web',
   isWeb: true,
-  chooseAudioFiles: async () => (await pickFiles({ accept: AUDIO_ACCEPT, multiple: true })).filter((f) => isAudioPath(f.name)).map(register),
+  chooseAudioFiles: async () => {
+    if (FS.supported && window.showOpenFilePicker) {
+      try {
+        const hs = await window.showOpenFilePicker({ id: 'mpac-audio', multiple: true, types: [{ description: 'Audio', accept: { 'audio/*': AUDIO_ACCEPT.split(',').filter((x) => x.startsWith('.')) } }] });
+        const out = [];
+        for (const h of hs) { const f = await h.getFile(); if (isAudioPath(f.name)) out.push(await registerHandle(h, f)); }
+        return out;
+      } catch (err) { if (err.name === 'AbortError') return []; /* fall back below */ }
+    }
+    return (await pickFiles({ accept: AUDIO_ACCEPT, multiple: true })).filter((f) => isAudioPath(f.name)).map(register);
+  },
+  /** Dropped files and folders (Chrome / Edge remember them; a dropped folder becomes a music folder). */
+  pathsForDrop: async (dt) => {
+    const items = [...(dt.items || [])].filter((i) => i.kind === 'file');
+    const handles = FS.supported ? items.map((i) => (i.getAsFileSystemHandle ? i.getAsFileSystemHandle().catch(() => null) : null)) : [];
+    const plain = [...dt.files];
+    const hs = (await Promise.all(handles)).filter(Boolean);
+    if (!hs.length) return plain.filter((f) => f.size > 0).map(register);
+    const out = [];
+    for (const h of hs) {
+      if (h.kind === 'directory') { await FS.rememberFolder(h); await audioInFolder(h, out); }
+      else { const f = await h.getFile(); if (isAudioPath(f.name)) out.push(await registerHandle(h, f)); }
+    }
+    return out;
+  },
   expandAudioPaths: async (paths) => paths.filter((p) => isAudioPath(p)),
   readAudio: async (key) => {
+    if (!files.has(key) && String(key).startsWith('fs:') && FS.supported) {
+      const rec = await FS.fileRecord(/^fs:([^/]+)\//.exec(key)?.[1]);
+      if (rec && (await FS.permission(rec.handle)) === 'granted') files.set(key, await rec.handle.getFile());
+    }
     if (String(key).startsWith('lib:')) {
       // Song from the shared library (OneDrive / demo): served from this computer's cache, downloaded once if needed.
       if (!window.mpacLibrary) throw new Error('The song library is not available.');
@@ -119,9 +252,32 @@ window.mpac = {
     return new Uint8Array(await f.arrayBuffer());
   },
   filesExist: async (keys) => keys.map((k) => files.has(k) || String(k).startsWith('lib:')),
+  recheck: async (json) => ({ json, ...(await resolvePaths(json)) }),
+  /** From an "Allow access" click: asks for the remembered music folders / files the show needs. */
+  grantAccess: async () => {
+    if (!FS.supported) return false;
+    let asked = 0;
+    for (const f of await FS.folders()) {
+      if ((await FS.permission(f.handle)) === 'prompt') { if (!(await FS.ask(f.handle))) return asked > 0; asked++; }
+    }
+    return true;
+  },
+  grantFile: async (key, source) => {
+    const m = /^fs:([^/]+)\//.exec(String(key));
+    const rec = (m && await FS.fileRecord(m[1])) || await FS.findFileRecord(source || { name: baseName(key) });
+    return rec ? FS.ask(rec.handle) : false;
+  },
+  musicFolders: async () => (FS.supported ? (await FS.folders()).map((f) => ({ id: f.id, name: f.name })) : null),
+  addMusicFolder: async () => {
+    if (!FS.supported) return null;
+    try { await FS.rememberFolder(await window.showDirectoryPicker({ id: 'mpac-music', mode: 'read' })); } catch (err) { if (err.name !== 'AbortError') throw err; }
+    return (await FS.folders()).map((f) => ({ id: f.id, name: f.name }));
+  },
+  removeMusicFolder: async (id) => { await FS.forgetFolder(id); return (await FS.folders()).map((f) => ({ id: f.id, name: f.name })); },
   pathForFile: (file) => (file && file.size > 0 ? register(file) : null),
 
   saveShow: async (json, filePath, saveAs) => {
+    await describeSources(json);
     const text = JSON.stringify({ ...json, savedAt: new Date().toISOString() }, null, 2);
     const name = `${(json.name || 'Show').replace(/[\\/:*?"<>|]/g, '')}.mpshow`;
     if (window.showSaveFilePicker) {
@@ -156,14 +312,18 @@ window.mpac = {
     const raw = JSON.parse((await file.text()).replace(/^﻿/, ''));
     if (!Array.isArray(raw.decks) && (Array.isArray(raw.Cues) || Array.isArray(raw.cues))) {
       const json = importAcShow(raw);
-      const missing = resolvePaths(json);
-      return { json, filePath: null, sourcePath: file.name, imported: true, missing };
+      return { json, filePath: null, sourcePath: file.name, imported: true, ...(await resolvePaths(json)) };
     }
-    const missing = resolvePaths(raw);
-    return { json: raw, filePath: file.name, missing };
+    return { json: raw, filePath: file.name, ...(await resolvePaths(raw)) };
   },
   collectShow: async () => { throw new Error('Portable shows are only available in the desktop app. In the browser, keep the show file in the same folder as its audio.'); },
   relinkFile: async () => {
+    if (FS.supported && window.showOpenFilePicker) {
+      try {
+        const [h] = await window.showOpenFilePicker({ id: 'mpac-audio' });
+        return await registerHandle(h, await h.getFile());
+      } catch (err) { if (err.name === 'AbortError') return null; }
+    }
     const [f] = await pickFiles({ accept: AUDIO_ACCEPT });
     return f ? register(f) : null;
   },
@@ -173,8 +333,9 @@ window.mpac = {
     const out = new Map();
     if (window.showDirectoryPicker) {
       try {
-        const dir = await window.showDirectoryPicker({ id: 'mpac-audio', mode: 'read' });
+        const dir = await window.showDirectoryPicker({ id: 'mpac-music', mode: 'read' });
         await walkDirectory(dir, wanted, out);
+        if (out.size) await FS.rememberFolder(dir); // searched automatically next time
       } catch (err) { if (err.name === 'AbortError') return null; throw err; }
     } else {
       const list = await pickFiles({ directory: true, multiple: true });
@@ -191,7 +352,7 @@ window.mpac = {
   readAutosave: async () => {
     try {
       const json = JSON.parse(localStorage.getItem('mpac-autosave') || 'null');
-      if (json) resolvePaths(json);
+      if (json) await resolvePaths(json);
       return json;
     } catch { return null; }
   },
@@ -234,7 +395,7 @@ function menuItems(name) {
       ['New Show', () => menuHandler('new'), '⌘N'], ['Open Show… (.mpshow or v4 .acshow)', () => menuHandler('open'), '⌘O'],
       ['Save Show', () => menuHandler('save'), '⌘S'], ['Save Show As…', () => menuHandler('saveAs'), '⇧⌘S'], null,
       ['Add Audio Files to Deck A…', () => menuHandler('addA'), '⌘1'], ['Add Audio Files to Deck B…', () => menuHandler('addB'), '⌘2'],
-      ['Locate Missing Audio Folder…', () => menuHandler('findMissing')]];
+      ['Locate Missing Audio Folder…', () => menuHandler('findMissing')], ['Music Folders…', () => menuHandler('musicFolders')]];
     case 'Connection': return [
       { header: 'Where the song library lives' },
       [`${current === 'local' ? '●' : '○'} 💻 Local — this computer only`, () => lib()?.switchConnection('local')],
@@ -250,7 +411,7 @@ function menuItems(name) {
       ['Stream Deck…', () => menuHandler('streamdeck')]];
     case 'Help': return [
       ['Getting Started', () => showGettingStarted(true)], ['Keyboard Shortcuts', () => menuHandler('help')], null,
-      ['About MPAudioCue', () => alert('MPAudioCue 0.6 — dual-deck live playback\nBrowser version. Shared song library: Local, OneDrive or Google Drive.')]];
+      ['About MPAudioCue', () => alert('MPAudioCue 0.7 — dual-deck live playback\nBrowser version. Shared song library: Local, OneDrive or Google Drive.')]];
     default: return [];
   }
 }

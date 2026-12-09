@@ -876,8 +876,10 @@ export class DeckController {
   }
 
   async dropFiles(e, index, color) {
-    const paths = [...e.dataTransfer.files].map((f) => api.pathForFile(f)).filter(Boolean);
-    if (!paths.length) { toast(api.isWeb ? 'Drop audio files (not folders). To add a whole folder, open it and select all the files.' : 'Could not read the dropped files.', 'warn'); return; }
+    const paths = api.pathsForDrop
+      ? await api.pathsForDrop(e.dataTransfer)
+      : [...e.dataTransfer.files].map((f) => api.pathForFile(f)).filter(Boolean);
+    if (!paths.length) { toast(api.isWeb ? 'No audio found in that drop. In Safari / Firefox drop the audio files themselves (not a folder).' : 'Could not read the dropped files.', 'warn'); return; }
     const audio = await api.expandAudioPaths(paths);
     if (!audio.length) { toast('No supported audio files in that drop (MP3, WAV, AIFF, M4A, AAC, FLAC, OGG).', 'warn'); return; }
     this.addPaths(audio, index, color);
